@@ -1,58 +1,91 @@
+diff --git a/lib/internal/util/trace_sigint.js b/lib/internal/util/trace_sigint.js
+--- a/lib/internal/util/trace_sigint.js
++++ b/lib/internal/util/trace_sigint.js
+@@ -1,6 +1,7 @@
+ 'use strict';
+ 
+ const { isMainThread } = require('worker_threads');
++const { ownsProcessState } = require('internal/worker');
+ const {
+   ERR_WORKER_UNSUPPORTED_OPERATION,
+ } = require('internal/errors').codes;
+@@ -15,7 +16,7 @@
+ }
+ 
+ function setTraceSigInt(enable) {
+-  if (!isMainThread)
++  if (!isMainThread || !ownsProcessState)
+     throw new ERR_WORKER_UNSUPPORTED_OPERATION('Calling util.setTraceSigInt');
+   if (enable) {
+     getSigintWatchdog().start();
 diff --git a/src/node_os.cc b/src/node_os.cc
 --- a/src/node_os.cc
 +++ b/src/node_os.cc
-@@ -369,6 +369,8 @@
+@@ -369,6 +369,7 @@
  
  static void SetPriority(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
-+  THROW_IF_INSUFFICIENT_PERMISSIONS(
-+      env, permission::PermissionScope::kChildProcess, "");
++  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kChildProcess, "");
  
    CHECK_EQ(args.Length(), 3);
    CHECK(args[0]->IsInt32());
 diff --git a/src/node_process_methods.cc b/src/node_process_methods.cc
 --- a/src/node_process_methods.cc
 +++ b/src/node_process_methods.cc
-@@ -185,6 +185,8 @@
+@@ -185,6 +185,7 @@
  static void Kill(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
    Local<Context> context = env->context();
-+  THROW_IF_INSUFFICIENT_PERMISSIONS(
-+      env, permission::PermissionScope::kChildProcess, "");
++  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kChildProcess, "");
  
    if (args.Length() < 2) {
      THROW_ERR_MISSING_ARGS(env, "Bad argument.");
-@@ -394,6 +396,8 @@
+@@ -394,6 +395,7 @@
  #ifdef __POSIX__
  static void DebugProcess(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
-+  THROW_IF_INSUFFICIENT_PERMISSIONS(
-+      env, permission::PermissionScope::kChildProcess, "");
++  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kChildProcess, "");
  
    if (args.Length() < 1) {
      return THROW_ERR_MISSING_ARGS(env, "Invalid number of arguments.");
-@@ -419,6 +423,8 @@
+@@ -419,6 +421,7 @@
  static void DebugProcess(const FunctionCallbackInfo<Value>& args) {
    Environment* env = Environment::GetCurrent(args);
    Isolate* isolate = args.GetIsolate();
-+  THROW_IF_INSUFFICIENT_PERMISSIONS(
-+      env, permission::PermissionScope::kChildProcess, "");
++  THROW_IF_INSUFFICIENT_PERMISSIONS(env, permission::PermissionScope::kChildProcess, "");
  
    if (args.Length() < 1) {
      return THROW_ERR_MISSING_ARGS(env, "Invalid number of arguments.");
 diff --git a/src/node_v8.cc b/src/node_v8.cc
 --- a/src/node_v8.cc
 +++ b/src/node_v8.cc
-@@ -269,6 +269,12 @@
+@@ -269,6 +269,10 @@
  
  
  void SetFlagsFromString(const FunctionCallbackInfo<Value>& args) {
 +  Environment* env = Environment::GetCurrent(args);
 +  if (env->permission()->enabled() && !env->permission()->warning_only()) {
-+    return THROW_ERR_ACCESS_DENIED(
-+        env->isolate(),
-+        "v8.setFlagsFromString() is disabled by the permission model");
++    return THROW_ERR_ACCESS_DENIED(env->isolate(), "v8.setFlagsFromString() is disabled by the permission model");
 +  }
    CHECK(args[0]->IsString());
    Utf8Value flags(args.GetIsolate(), args[0]);
    V8::SetFlagsFromString(flags.out(), flags.length());
+diff --git a/src/node_watchdog.cc b/src/node_watchdog.cc
+--- a/src/node_watchdog.cc
++++ b/src/node_watchdog.cc
+@@ -632,4 +632,7 @@
+ void TraceSigintWatchdog::Start(const FunctionCallbackInfo<Value>& args) {
+   TraceSigintWatchdog* watchdog;
+   ASSIGN_OR_RETURN_UNWRAP(&watchdog, args.This());
++  if (!watchdog->env()->owns_process_state()) {
++    return THROW_ERR_OPERATION_FAILED(watchdog->env()->isolate(), "the SIGINT watchdog needs an environment that owns the process state");
++  }
+   Mutex::ScopedLock lock(SigintWatchdogHelper::GetInstanceActionMutex());
+@@ -643,6 +646,7 @@
+ void TraceSigintWatchdog::Stop(const FunctionCallbackInfo<Value>& args) {
+   TraceSigintWatchdog* watchdog;
+   ASSIGN_OR_RETURN_UNWRAP(&watchdog, args.This());
++  if (!watchdog->env()->owns_process_state()) return;
+   Mutex::ScopedLock lock(SigintWatchdogHelper::GetInstanceActionMutex());
+   SigintWatchdogHelper::GetInstance()->Unregister(watchdog);
+   SigintWatchdogHelper::GetInstance()->Stop();
