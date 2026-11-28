@@ -1,12 +1,13 @@
 diff --git a/deps/uv/include/uv.h b/deps/uv/include/uv.h
 --- a/deps/uv/include/uv.h
 +++ b/deps/uv/include/uv.h
-@@ -1199,5 +1199,7 @@
+@@ -1199,5 +1199,8 @@
  
  UV_EXTERN int uv_cancel(uv_req_t* req);
  
 +UV_EXTERN uint64_t uv_threadpool_set_owner(uint64_t owner);
 +UV_EXTERN void uv_threadpool_set_owner_cap(unsigned int cap);
++UV_EXTERN uint64_t uv_threadpool_get_owner(void);
  
  struct uv_cpu_times_s {
 diff --git a/deps/uv/src/threadpool.c b/deps/uv/src/threadpool.c
@@ -159,12 +160,16 @@ diff --git a/deps/uv/src/threadpool.c b/deps/uv/src/threadpool.c
  
    if (uv_sem_init(&sem, 0))
      abort();
-@@ -292,3 +396,16 @@
+@@ -292,3 +396,20 @@
 +uint64_t uv_threadpool_set_owner(uint64_t owner) {
 +  uint64_t previous;
 +  previous = current_owner;
 +  current_owner = owner;
 +  return previous;
++}
++
++uint64_t uv_threadpool_get_owner(void) {
++  return current_owner;
 +}
 +
 +void uv_threadpool_set_owner_cap(unsigned int cap) {
@@ -175,4 +180,24 @@ diff --git a/deps/uv/src/threadpool.c b/deps/uv/src/threadpool.c
 +}
  static int uv__work_cancel(uv_loop_t* loop, uv_req_t* req, struct uv__work* w) {
    int cancelled;
+ 
+diff --git a/src/node_worker.cc b/src/node_worker.cc
+--- a/src/node_worker.cc
++++ b/src/node_worker.cc
+@@ -306,6 +306,7 @@
+ }
+ 
+ void Worker::Run() {
++  uv_threadpool_set_owner(threadpool_owner_);
+   std::string trace_name = "[worker " + std::to_string(thread_id_.id) + "]" +
+                            (name_ == "" ? "" : " " + name_);
+   TRACE_EVENT_METADATA1(
+diff --git a/src/node_worker.h b/src/node_worker.h
+--- a/src/node_worker.h
++++ b/src/node_worker.h
+@@ -138,4 +138,5 @@
+ 
+   bool has_ref_ = true;
+   uint64_t environment_flags_ = EnvironmentFlags::kNoFlags;
++  uint64_t threadpool_owner_ = uv_threadpool_get_owner();
  
